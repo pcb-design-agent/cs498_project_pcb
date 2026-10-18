@@ -1,0 +1,20 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "edu.illinois.cs498.pcb-assistant",
+  "name": "PCB 助手",
+  "description": "挂在 PCB 编辑器旁边的窗口。对话和步骤显示在这里，板的修改出现在 KiCad 里。",
+  "runtime": {
+    "type": "python",
+    "min_version": "3.10"
+  },
+  "actions": [
+    {
+      "identifier": "open-panel",
+      "name": "打开 PCB 助手",
+      "description": "启动旁边的助手窗口",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "panel.py"
+    }
+  ]
+}
