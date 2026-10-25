@@ -174,4 +174,4 @@ cs498_project_pcb/
     └── storage/             runs/<run_id>/
 ```
 
-每个 Python 文件开头写明四件事：谁调用它、它可以调用谁、它禁止做什么、以后要交出的真实结果。文件里还没有实现。下一步写的第一段代码是连上真正打开的 KiCad，并读出当前板上的元件，不在代码里放一块样例电路。
+已经实现的路径是：`python -m app.cli "电路需求"` 调用模型，把结构化电路写成 `design.kicad_sch` 和 `design.kicad_pcb`。实时改板、ERC/DRC 和 ngspice 还没有接上。

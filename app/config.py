@@ -1,26 +1,43 @@
-"""从环境变量读取运行配置。
+"""读取模型名称和密钥。
 
-这里集中放置会随机器变化的值：模型名称、kicad-cli 的路径、
-ngspice 的路径、单次工具超时、最多修改几轮。
-代码其他位置不写死这些路径。
-
-谁可以调用它：
-    执行器、IPC 连接、kicad-cli、ngspice、模型客户端。
-
-它可以调用谁：
-    只读操作系统的环境变量。
-
-禁止：
-    不把 API key 写进源码或提交到仓库。
-    不读取仓库里的密钥文件。
-    不发起网络请求，也不启动 KiCad 或 ngspice。
-
-以后要交出的真实结果：
-    一份已经检查过「必填项是否存在」的配置。
-    缺 kicad-cli 或 ngspice 时，错误属于工具没跑起来，交给验证模块分类。
-
-已定的环境假设：
-    目标是 KiCad 9 或 10。
-    插件由 KiCad 自带的 Python 启动，不一定是终端里那个 python。
-    IPC 只能修改正在打开的 PCB。原理图和网表导出走 kicad-cli。
+密钥来自环境变量 ANTHROPIC_API_KEY，或仓库外面的 api_key.txt。
+源码和仓库里不保存密钥。
 """
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+class ConfigError(RuntimeError):
+    """配置缺失。程序还没有调用模型。"""
+
+
+@dataclass
+class Config:
+    api_key: str = field(repr=False)
+    model: str = "claude-sonnet-5-5"
+    anthropic_version: str = "2026-10-21"
+    max_tokens: int = 16000
+    timeout_seconds: float = 180
+
+    def __repr__(self) -> str:
+        return f"Config(model={self.model!r})"
+
+
+def load_config() -> Config:
+    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if not key:
+        path = Path(os.environ.get("API_KEY_FILE", str(_default_key_file())))
+        if not path.is_file():
+            raise ConfigError(f"找不到密钥文件: {path}")
+        key = path.read_text(encoding="utf-8-sig").strip()
+    if not key:
+        raise ConfigError("密钥是空的")
+    return Config(api_key=key, model=os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5")
+
+
+def _default_key_file() -> Path:
+    return Path(__file__).resolve().parents[2] / "api_key.txt"

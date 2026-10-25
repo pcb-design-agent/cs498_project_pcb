@@ -1,12 +1,15 @@
-# 修理轮次发给模型的说明
+Revise the circuit using the previous structured circuit and the verification result. Return the next complete structured circuit. Do not return a prose suggestion, and do not write a KiCad file.
 
-这个文件以后写成真正的提示词。现在只固定它的边界。
+Use the same component types, endpoint format, connections, and outputs as the initial generation prompt. The fields follow app/schemas/circuit.py.
 
-除了初次生成时的那些材料，还要附上上一轮的结构化电路，以及验证模块的判定。
-判定里会区分：工具没跑起来、设计不合法、指标未达标。
+The verification result distinguishes three failures:
+- The tool did not run, such as a missing program or a timeout.
+- The design is invalid, such as a bad netlist or a simulation that did not converge.
+- The metric was missed: the simulation finished, but a measured value is outside the required range.
 
-工具没跑起来时，这个提示词不应该被执行器用来要求模型重画电路。
-那一类失败由执行器直接报告。
+When the tool did not run, this prompt must not be used to ask for another circuit. The runner reports that failure directly.
+When the design is invalid or a metric was missed, return one complete circuit that replaces the previous one.
 
-设计不合法或指标未达标时，模型交出下一版完整的结构化电路，而不是一份文字建议。
-字段仍以 `app/schemas/circuit.py` 为准。
+User requirement:
+Previous circuit:
+Verification result:

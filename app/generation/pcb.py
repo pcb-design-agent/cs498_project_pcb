@@ -1,26 +1,152 @@
-"""把同一份结构化电路变成 PCB 侧的两种产出。
+"""把同一份结构化电路写成 KiCad 10 能打开的 PCB。
 
-两种产出必须对应同一份电路：
-
-    给 IPC 的修改说明：要放置或移动哪些封装、坐标是什么。
-    磁盘上的 .kicad_pcb：供保存、检查和课程提交。
-
-谁可以调用它：
-    app/agent/runner.py。
-    执行器拿到修改说明后，再交给 app/kicad_ipc/board_edit.py。
-    本文件不直接改打开的板，这样生成逻辑可以在不启动 KiCad 界面的检查里单独核对文件。
-
-它可以调用谁：
-    app/schemas/circuit.py，只读。
-    写入位置由 app/storage/workspace.py 提供。
-
-禁止：
-    不 import kicad-python，不连接 IPC。
-    不调用模型，不运行 DRC 或 ngspice。
-    不在这里判断布局是否满足制造规则。那是 kicad-cli 的 DRC 报告和验证模块的事。
-
-以后要交出的真实结果：
-    .kicad_pcb 的路径，加上一份尚未执行的板修改说明。
-    只有封装、已经摆放、已经布线，是三种不同完成度。
-    调用方必须说明这一轮要求哪一种，本文件不把空板当成布线完成。
+这一步只摆放封装并写上网名。铜皮走线还没有生成。
 """
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.generation.sexp import num, quote, uid
+from app.generation.symbols import PARTS
+from app.schemas.circuit import Circuit
+
+_PCB_VERSION = 20260206
+
+
+def write_pcb(circuit: Circuit, path: Path) -> None:
+    lines = [
+        "(kicad_pcb",
+        f"\t(version {_PCB_VERSION})",
+        '\t(generator "cs498_pcb_agent")',
+        '\t(generator_version "10.0")',
+        "\t(general",
+        "\t\t(thickness 1.6)",
+        "\t\t(legacy_teardrops no)",
+        "\t)",
+        '\t(paper "A4")',
+        _layers(),
+    ]
+    # 电压源和地只存在于原理图里，板上没有它们的封装。
+    on_board = [item for item in circuit.components if PARTS[item.type].on_board]
+    xs: list[float] = [20.0]
+    for index, component in enumerate(on_board):
+        x = 20 + index * 10
+        y = 20
+        xs.append(x)
+        lines.append(_footprint(circuit, component.ref, x, y))
+    left = min(xs) - 12
+    right = max(xs) + 12
+    lines.extend(_edge(left, 8, right, 32))
+    lines.append("\t(embedded_fonts no)")
+    lines.append(")")
+    lines.append("")
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _layers() -> str:
+    rows = [
+        (0, "F.Cu", "signal", "top_layer"),
+        (2, "B.Cu", "signal", "bottom_layer"),
+        (9, "F.Adhes", "user", "F.Adhesive"),
+        (11, "B.Adhes", "user", "B.Adhesive"),
+        (13, "F.Paste", "user", None),
+        (15, "B.Paste", "user", None),
+        (5, "F.SilkS", "user", "F.Silkscreen"),
+        (7, "B.SilkS", "user", "B.Silkscreen"),
+        (1, "F.Mask", "user", None),
+        (3, "B.Mask", "user", None),
+        (17, "Dwgs.User", "user", "User.Drawings"),
+        (19, "Cmts.User", "user", "User.Comments"),
+        (21, "Eco1.User", "user", "User.Eco1"),
+        (23, "Eco2.User", "user", "User.Eco2"),
+        (25, "Edge.Cuts", "user", None),
+        (27, "Margin", "user", None),
+        (31, "F.CrtYd", "user", "F.Courtyard"),
+        (29, "B.CrtYd", "user", "B.Courtyard"),
+        (35, "F.Fab", "user", None),
+        (33, "B.Fab", "user", None),
+    ]
+    body = []
+    for number, name, kind, alias in rows:
+        if alias:
+            body.append(f'\t\t({number} {quote(name)} {kind} {quote(alias)})')
+        else:
+            body.append(f'\t\t({number} {quote(name)} {kind})')
+    return "\t(layers\n" + "\n".join(body) + "\n\t)"
+
+
+def _footprint(circuit: Circuit, ref: str, x: float, y: float) -> str:
+    component = circuit.component(ref)
+    part = PARTS[component.type]
+    pads = []
+    for pin in part.pins.values():
+        net = circuit.net_of(f"{ref}.{pin.number}")
+        pads.append(
+            "\t\t(pad "
+            f"{quote(pin.number)} smd rect\n"
+            f"\t\t\t(at {num(pin.pad_x)} {num(pin.pad_y)})\n"
+            "\t\t\t(size 1.025 1.4)\n"
+            '\t\t\t(layers "F.Cu" "F.Mask" "F.Paste")\n'
+            f"\t\t\t(net {quote(net)})\n"
+            f"\t\t\t(pintype {quote(pin.etype)})\n"
+            f"\t\t\t(uuid {quote(uid())})\n"
+            "\t\t)"
+        )
+    pin_list = " ".join(quote(pin.number) for pin in part.pins.values())
+    return f"""\t(footprint {quote(part.footprint)}
+\t\t(layer "F.Cu")
+\t\t(uuid {quote(uid())})
+\t\t(at {num(x)} {num(y)})
+\t\t(descr {quote(component.value)})
+{_property("Reference", ref, 0, -2.2, "F.SilkS")}
+{_property("Value", component.value, 0, 2.2, "F.Fab")}
+\t\t(units
+\t\t\t(unit
+\t\t\t\t(name "A")
+\t\t\t\t(pins {pin_list})
+\t\t\t)
+\t\t)
+\t\t(attr smd)
+\t\t(duplicate_pad_numbers_are_jumpers no)
+\t\t(fp_rect
+\t\t\t(start -1.6 -0.9)
+\t\t\t(end 1.6 0.9)
+\t\t\t(stroke (width 0.12) (type solid))
+\t\t\t(fill no)
+\t\t\t(layer "F.SilkS")
+\t\t\t(uuid {quote(uid())})
+\t\t)
+{chr(10).join(pads)}
+\t\t(embedded_fonts no)
+\t)"""
+
+
+def _property(name: str, value: str, x: float, y: float, layer: str) -> str:
+    return f"""\t\t(property {quote(name)} {quote(value)}
+\t\t\t(at {num(x)} {num(y)} 0)
+\t\t\t(layer {quote(layer)})
+\t\t\t(uuid {quote(uid())})
+\t\t\t(effects (font (size 1 1) (thickness 0.15)))
+\t\t)"""
+
+
+def _edge(left: float, top: float, right: float, bottom: float) -> list[str]:
+    corners = [
+        (left, top, right, top),
+        (right, top, right, bottom),
+        (right, bottom, left, bottom),
+        (left, bottom, left, top),
+    ]
+    lines = []
+    for x1, y1, x2, y2 in corners:
+        lines.append(
+            "\t(gr_line\n"
+            f"\t\t(start {num(x1)} {num(y1)})\n"
+            f"\t\t(end {num(x2)} {num(y2)})\n"
+            "\t\t(stroke (width 0.1) (type solid))\n"
+            '\t\t(layer "Edge.Cuts")\n'
+            f"\t\t(uuid {quote(uid())})\n"
+            "\t)"
+        )
+    return lines

@@ -1,22 +1,44 @@
 """不打开插件窗口时的入口。
 
-课程里要重复跑同一条流程、留下 runs/ 目录时，从这里进入。
-它和插件窗口调用同一个执行器，避免出现两套生成逻辑。
+在仓库根目录运行：
 
-谁可以调用它：
-    人在终端里运行本模块。
-
-它可以调用谁：
-    app/agent/runner.py。
-    app/config.py。
-
-禁止：
-    不创建窗口。
-    不直接调用模型、KiCad 或 ngspice。
-    需要修改打开的板时，不在这里连接 IPC；仍由执行器去连。
-    因此这种运行开始前，KiCad 应当已经打开相应工程，并启用 Preferences 里的 API server。
-
-以后要交出的真实结果：
-    终端参数里的一句需求，变成 runs/ 下的一次完整运行。
-    终端上打印的文字，和插件窗口看到的事件是同一批。
+    python -m app.cli "一个 5V 电源、220 欧电阻和 LED 串联到地"
 """
+
+from __future__ import annotations
+
+import sys
+import uuid
+from datetime import datetime
+
+from app.agent.runner import generate
+from app.config import ConfigError, load_config
+from app.llm.client import ModelError
+from app.schemas.task import DesignTask
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in {"-h", "--help"}:
+        print('用法: python -m app.cli "电路需求"')
+        return 0 if args else 2
+    prompt = " ".join(args).strip()
+    if not prompt:
+        print("请写出要生成的电路。", file=sys.stderr)
+        return 2
+    try:
+        config = load_config()
+        run_id = datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
+        result = generate(DesignTask(run_id, prompt), config)
+    except (ConfigError, ModelError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"运行目录: {result.run_dir}")
+    print(f"原理图: {result.schematic}")
+    print(f"PCB: {result.pcb}")
+    print(result.summary)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

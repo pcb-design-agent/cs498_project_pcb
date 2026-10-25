@@ -1,10 +1,15 @@
-# 初次生成时发给模型的说明
+Turn the user's circuit request into a structured circuit. Do not write a KiCad file. Do not add an explanation.
 
-这个文件以后写成真正的提示词。现在只固定它的边界。
+Component type must be one of: resistor, capacitor, inductor, diode, led, voltage_source, ground.
+Each component needs a unique reference, such as R1, C1, D1, LED1, V1, or GND1.
+Use the value given by the user, such as 220, 10k, or 5V.
 
-模型收到的材料是：用户需求、合格指标、当前打开的板上已有的元件和连接。
+Write an endpoint as "reference.pin":
+- Resistors, capacitors, inductors, diodes, and LEDs use pins 1 and 2. For an LED or diode, pin 1 is the anode and pin 2 is the cathode.
+- A voltage source uses pins + and -.
+- Ground may be written as GND, or as a component whose type is ground.
 
-模型交出的是一份结构化电路，字段以 `app/schemas/circuit.py` 为准。
+Each item in connections is an object with two directly connected endpoints, a and b.
+outputs is an array. Each item has name and pin, and pin is the endpoint to label on the drawing. Use an empty array when there is no measurement point.
 
-模型不输出 KiCad 原理图或 PCB 的文件原文，也不输出 ngspice 网表原文。
-文件由 `app/generation/` 写，网表由 `kicad-cli` 从原理图导出。
+User requirement:

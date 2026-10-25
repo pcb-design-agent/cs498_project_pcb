@@ -1,30 +1,33 @@
-"""一次运行在磁盘上的目录。
+"""一次运行在磁盘上的目录。"""
 
-每次运行使用独立的 runs/<run_id>/。这个目录是课程复查和以后评估的材料。
-评估脚本以后只读这些目录，不插入执行器的循环。
+from __future__ import annotations
 
-目录里以后会有：
-    用户需求
-    模型原文和 token 用量
-    每一轮的结构化电路
-    原理图、PCB、网表
-    KiCad 和 ngspice 的日志
-    判定和事件列表
+import json
+from dataclasses import dataclass
+from pathlib import Path
 
-谁可以调用它：
-    app/agent/runner.py
-    app/llm/client.py，只用于追加模型原文
+from app.schemas.events import Event
+from app.schemas.task import DesignTask
 
-它可以调用谁：
-    文件系统。
-    app/schemas 里的对象，把它们原样写成文件。
 
-禁止：
-    不调用模型或外部程序。
-    不修改已经写过的上一轮文件。新一轮使用新文件，保证可以对照。
-    不把 runs/ 提交进 git。
+@dataclass
+class RunDirectory:
+    run_id: str
+    path: Path
 
-以后要交出的真实结果：
-    一个 run_id，以及这个目录里各文件的路径。
-    调用方把 ToolResult 里的 artifact_paths 指到这里。
-"""
+    def write_json(self, name: str, data: object) -> Path:
+        target = self.path / name
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return target
+
+    def append_event(self, event: Event) -> None:
+        with (self.path / "events.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+
+
+def create_run(task: DesignTask) -> RunDirectory:
+    root = Path(__file__).resolve().parents[2] / "runs" / task.run_id
+    root.mkdir(parents=True, exist_ok=False)
+    run = RunDirectory(task.run_id, root)
+    run.write_json("task.json", task.to_dict())
+    return run
