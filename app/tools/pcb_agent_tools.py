@@ -1,35 +1,5 @@
 """PCB agent tool functions — standalone, executable implementation.
 
-环境：KiCad 9.x、KiCad 符号/封装库；PCB 操作必须由能 import pcbnew 的 Python 执行。
-已验证环境：Linux, KiCad CLI/pcbnew 9.0.2, Python 3.13.5。
-只使用 Python 标准库、KiCad 自带的 pcbnew/wx；不需要额外 pip 安装。
-自动布线额外需要 Freerouting JAR，以及与该 JAR 相匹配的 Java 版本。
-
-运行 LED 示例（明确指定走线路径，不需要 Freerouting）：
-    /usr/bin/python3 pcb_agent_tools.py --demo --workspace ./projects --name led_demo
-运行自动布线示例：
-    FREEROUTING_JAR=/absolute/path/freerouting.jar /usr/bin/python3 \
-        pcb_agent_tools.py --demo --workspace ./projects --name auto_demo --autoroute
-说明：/usr/bin/python3 是本次验证环境的解释器，不是所有系统上的固定路径。
-在 Mac 上请使用能执行 import pcbnew 的 KiCad Python 解释器。
-
-作为 Python 模块使用：
-    from pcb_agent_tools import PCBTools, TOOL_SCHEMAS
-    tools = PCBTools(workspace="./projects")
-    result = tools.registry["create_project"](name="my_board")
-    project = result["project"]
-    # 将 TOOL_SCHEMAS 交给模型，将返回的 name / arguments 交给 registry 调用。
-
-LLM 与 KiCad 使用不同 Python 解释器时：
-    from pcb_agent_tools import KiCadToolBridge, TOOL_SCHEMAS
-    bridge = KiCadToolBridge("/absolute/path/to/kicad/python3", "./projects")
-    result = bridge.call("create_project", {"name": "my_board"})
-    # result 格式为 {"ok": true, "result": ...} 或 {"ok": false, "error": ...}。
-
-可选配置：PCB_WORKSPACE、KICAD_CLI、KICAD9_SYMBOL_DIR、KICAD9_FOOTPRINT_DIR、FREEROUTING_JAR。
-也可以通过 PCBTools 构造参数指定这些路径。
-
-十二个工具（全部已实现，没有外部项目函数占位）：
   lookup_component(query, constraints=None)
   calculate_parameters(circuit, targets)
   create_project(name, directory=None)
@@ -43,47 +13,16 @@ LLM 与 KiCad 使用不同 Python 解释器时：
   inspect_design(project, scope="all")
   export_design(project, formats=None)
 
-数据格式：
+format:
   component = {"ref":"R1", "symbol":"Device:R", "value":"330",
                "footprint":"Resistor_SMD:R_0805_2012Metric"}
   connections = {"VIN":["J1.1","R1.1"], "GND":["J1.2","R1.2"]}
-  未连接引脚必须明确放进元件的 unconnected 列表，例如 ["3"]；不会自动忽略漏接。
-  outline = {"x":0, "y":0, "width":50, "height":25}
-  placement constraints = {"placements":[{"ref":"R1", "x":20, "y":10,
-                                           "rotation":90, "side":"F.Cu"}]}
-  自动简单排布 = {"mode":"rows", "gap":2, "margin":2}
-  手动走线 = {"mode":"manual", "tracks":[{"net":"VIN", "layer":"F.Cu",
-               "width":0.25, "points":[[10,10],[20,10]]}]}
-  自动布线 = {"mode":"freerouting", "timeout":120, "max_passes":20}
-  zones = [{"net":"GND", "layer":"B.Cu", "points":[[1,1],[49,1],[49,24],[1,24]]}]
-  几何单位全部是 mm；角度使用度。具体可选参数见 TOOL_SCHEMAS。
 
-已验证：LED 示例真实生成 .kicad_sch/.kicad_pcb，原生网表核对六个引脚的网络；
-ERC 和含原理图一致性检查的 DRC 均为 0 错误、0 警告；铜区填充、SVG、BOM、Gerber、
-钻孔、贴片坐标导出成功。另验证了排布、旋转、背面放置、过孔、跨解释器调用。
-Freerouting 调用已实现；本环境缺少 JAR，未验证自动布线与 SES 回导的完整运行。
-DSN 导出实际成功，但 KiCad 9.0.2 对此示例会发出非闭合轮廓的内部警告；使用路由器后
-仍需检查其输出和原生 DRC。STEP 导出接口已实现，本次未验证 STEP 导出。
-
-实现范围：
-- 原理图：单页、1–20 个单单元符号；不支持多单元、层次原理图、专用电源符号。
-- PCB：两层矩形板；rows 是简单几何排布，没有模拟/RF/高速电路布局优化。
-- 查询：本地元件库元数据和 datasheet URL，不会联网读 datasheet 或核对额定电压/电流。
-- 计算：LED 电阻、无负载分压器、RC 低通三类；不包含 SPICE 仿真。
-- LLM 应提供选定元件、连线及约束；本文件提供执行工具，不包含 LLM API 或设计推理。
-- 新原理图使 PCB 过期；build_pcb 重建时清除走线/铜区，尽量保留原位号的放置位置。
-- place_components 清除旧走线；route_pcb 默认替换旧走线，replace=False 可追加。
-- fill_zones 提供 zones 时替换全部铜区；不提供时仅重新填充。
-- ERC/DRC 违规通过结构化反馈返回；制造文件只在检查无违规时导出。
-- 不提供多进程并发编辑锁；对同一项目按顺序调用修改工具。
-- 电气功能与实物硬件未验证。设计文件中的库路径是生成环境的路径，可在本机重新运行示例。
-
-接口来源：
+sources：
 https://docs.kicad.org/9.0/en/cli/cli.html
 https://dev-docs.kicad.org/en/file-formats/sexpr-schematic/
 https://dev-docs.kicad.org/en/apis-and-binding/pcbnew/
 https://github.com/freerouting/freerouting/blob/master/docs/command_line_arguments.md
-KiCad 的 SWIG pcbnew 接口自 9.0 已弃用；本实现故意固定 9.x，升级需要迁移/适配。
 """
 import copy
 import csv
