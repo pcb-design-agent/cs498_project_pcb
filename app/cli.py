@@ -11,7 +11,7 @@ import sys
 import uuid
 from datetime import datetime
 
-from app.agent.runner import generate
+from app.agent.runner import AgentError, generate
 from app.config import ConfigError, load_config
 from app.llm.client import ModelError
 from app.schemas.task import DesignTask
@@ -30,14 +30,16 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config()
         run_id = datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
         result = generate(DesignTask(run_id, prompt), config)
-    except (ConfigError, ModelError) as exc:
+    except (AgentError, ConfigError, ModelError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     print(f"运行目录: {result.run_dir}")
-    print(f"原理图: {result.schematic}")
-    print(f"PCB: {result.pcb}")
+    if result.schematic is not None:
+        print(f"原理图: {result.schematic}")
+    if result.pcb is not None:
+        print(f"PCB: {result.pcb}")
     print(result.summary)
-    return 0
+    return 0 if result.status == "completed" else 1
 
 
 if __name__ == "__main__":

@@ -22,6 +22,9 @@ class Config:
     anthropic_version: str = "2026-10-21"
     max_tokens: int = 16000
     timeout_seconds: float = 180
+    max_tool_rounds: int = 24
+    max_tool_calls: int = 80
+    kicad_python: str | None = None
 
     def __repr__(self) -> str:
         return f"Config(model={self.model!r})"
@@ -36,7 +39,25 @@ def load_config() -> Config:
         key = path.read_text(encoding="utf-8-sig").strip()
     if not key:
         raise ConfigError("密钥是空的")
-    return Config(api_key=key, model=os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5")
+    return Config(
+        api_key=key,
+        model=os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip()
+        or "claude-sonnet-5-5",
+        max_tool_rounds=_positive_int("PCB_MAX_TOOL_ROUNDS", 24),
+        max_tool_calls=_positive_int("PCB_MAX_TOOL_CALLS", 80),
+        kicad_python=os.environ.get("KICAD_PYTHON", "").strip() or None,
+    )
+
+
+def _positive_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} 必须是正整数。") from exc
+    if value < 1:
+        raise ConfigError(f"{name} 必须是正整数。")
+    return value
 
 
 def _default_key_file() -> Path:

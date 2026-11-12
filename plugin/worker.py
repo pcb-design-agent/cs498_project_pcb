@@ -46,6 +46,7 @@ class AssistantWorker:
     def __init__(self) -> None:
         self._events: queue.Queue[Event | None] = queue.Queue()
         self._thread: threading.Thread | None = None
+        self._terminal_seen = False
 
     def drain(self) -> list[Event | None]:
         items: list[Event | None] = []
@@ -69,18 +70,25 @@ class AssistantWorker:
         return True
 
     def _guard(self, target) -> None:
+        self._terminal_seen = False
         try:
             target()
         except Exception as exc:
             message = str(exc).strip() or exc.__class__.__name__
-            self._events.put(Event("run_finished", message))
+            if not self._terminal_seen:
+                self._on_event(Event("run_finished", message))
         finally:
             self._events.put(None)
+
+    def _on_event(self, event: Event) -> None:
+        if event.type == "run_finished":
+            self._terminal_seen = True
+        self._events.put(event)
 
     def _generate(self, prompt: str) -> None:
         config = load_config()
         run_id = datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
-        generate(DesignTask(run_id, prompt), config, on_event=self._events.put)
+        generate(DesignTask(run_id, prompt), config, on_event=self._on_event)
 
     def _read_board(self) -> None:
         self._events.put(Event("step_finished", describe_open_board(), "read_board"))
