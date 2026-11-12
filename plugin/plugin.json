@@ -14,7 +14,9 @@
       "description": "启动旁边的助手窗口",
       "show-button": true,
       "scopes": ["pcb"],
-      "entrypoint": "panel.py"
+      "entrypoint": "panel.py",
+      "icons-light": ["icon_24.png", "icon_48.png"],
+      "icons-dark": ["icon_24.png", "icon_48.png"]
     }
   ]
 }

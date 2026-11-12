@@ -22,3 +22,106 @@
     一个可输入文字、可按下生成、可逐条显示执行器事件的窗口。
     窗口在执行器工作期间仍能响应，因为真正的循环跑在 worker 的线程里。
 """
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_PLUGIN_DIR = Path(__file__).resolve().parent
+_ROOT = _PLUGIN_DIR.parent
+for _path in (str(_PLUGIN_DIR), str(_ROOT)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import wx
+
+from app.schemas.events import Event
+from worker import AssistantWorker
+
+
+class AssistantWindow(wx.Frame):
+    def __init__(self) -> None:
+        super().__init__(None, title="PCB 助手", size=(450, 650))
+        self.worker = AssistantWorker()
+        self._busy = False
+
+        panel = wx.Panel(self)
+        layout = wx.BoxSizer(wx.VERTICAL)
+        title = wx.StaticText(panel, label="PCB 助手")
+        layout.Add(title, 0, wx.ALL, 10)
+
+        self.chat_history = wx.TextCtrl(panel, style=wx.TE_MULTILINE | wx.TE_READONLY)
+        layout.Add(self.chat_history, 1, wx.EXPAND | wx.ALL, 10)
+
+        self.prompt_input = wx.TextCtrl(panel, style=wx.TE_MULTILINE, size=(-1, 100))
+        layout.Add(self.prompt_input, 0, wx.EXPAND | wx.ALL, 10)
+
+        self.read_button = wx.Button(panel, label="读取当前 PCB")
+        layout.Add(self.read_button, 0, wx.EXPAND | wx.ALL, 10)
+        self.read_button.Bind(wx.EVT_BUTTON, self._on_read)
+
+        self.generate_button = wx.Button(panel, label="生成")
+        layout.Add(self.generate_button, 0, wx.EXPAND | wx.ALL, 10)
+        self.generate_button.Bind(wx.EVT_BUTTON, self._on_generate)
+
+        panel.SetSizer(layout)
+        self.timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self._on_timer, self.timer)
+        self.timer.Start(100)
+        self.Bind(wx.EVT_CLOSE, self._on_close)
+
+    def _on_generate(self, _event: wx.CommandEvent) -> None:
+        prompt = self.prompt_input.GetValue().strip()
+        if not prompt or self._busy:
+            return
+        if not self.worker.start_generation(prompt):
+            return
+        self._append("你", prompt)
+        self.prompt_input.Clear()
+        self._set_busy(True)
+
+    def _on_read(self, _event: wx.CommandEvent) -> None:
+        if self._busy or not self.worker.start_read():
+            return
+        self._set_busy(True)
+
+    def _on_timer(self, _event: wx.TimerEvent) -> None:
+        for item in self.worker.drain():
+            if item is None:
+                self._set_busy(False)
+                continue
+            text = _format_event(item)
+            if text:
+                self._append("助手", text)
+
+    def _on_close(self, _event: wx.CloseEvent) -> None:
+        self.timer.Stop()
+        self.Destroy()
+
+    def _append(self, sender: str, message: str) -> None:
+        self.chat_history.AppendText(f"{sender}: {message}\n\n")
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.generate_button.Enable(not busy)
+        self.read_button.Enable(not busy)
+
+
+def _format_event(event: Event) -> str | None:
+    if event.type == "user_message":
+        return None
+    lines = [event.message]
+    lines.extend(event.artifact_paths)
+    return "\n".join(lines)
+
+
+def main() -> None:
+    app = wx.App(False)
+    window = AssistantWindow()
+    window.Show()
+    app.MainLoop()
+
+
+if __name__ == "__main__":
+    main()

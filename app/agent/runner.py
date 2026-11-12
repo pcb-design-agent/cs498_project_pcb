@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,13 +27,19 @@ class GenerateResult:
     events: list[Event]
 
 
-def generate(task: DesignTask, config: Config) -> GenerateResult:
+def generate(
+    task: DesignTask,
+    config: Config,
+    on_event: Callable[[Event], None] | None = None,
+) -> GenerateResult:
     run = create_run(task)
     events: list[Event] = []
 
     def record(event: Event) -> None:
         events.append(event)
         run.append_event(event)
+        if on_event is not None:
+            on_event(event)
 
     record(Event("user_message", task.prompt))
     record(Event("step_started", "正在根据需求生成电路", "propose"))
@@ -68,3 +75,10 @@ def generate(task: DesignTask, config: Config) -> GenerateResult:
         },
     )
     return GenerateResult(run.path, schematic, pcb, summary, events)
+
+
+def describe_open_board() -> str:
+    """读取 KiCad 里正在打开的板，返回窗口可以直接显示的一句话。"""
+    from app.kicad_ipc.board_edit import summarize_open_board
+
+    return summarize_open_board()

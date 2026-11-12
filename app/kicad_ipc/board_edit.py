@@ -26,3 +26,19 @@
     写入：一次提交到 KiCad 撤销栈的修改；或一份说明冲突原因的失败结果。
     多项修改合成一次撤销，使用户可以单独撤销助手的这一步。
 """
+
+from __future__ import annotations
+
+from app.kicad_ipc.connection import KiCadConnectionError, open_client
+
+
+def summarize_open_board() -> str:
+    """读取当前打开的板，返回封装数量。位置和锁定状态还没有从这里交出。"""
+    kicad = open_client()
+    try:
+        footprints = kicad.get_board().get_footprints()
+    except KiCadConnectionError:
+        raise
+    except Exception as exc:
+        raise KiCadConnectionError(f"读不到当前打开的板: {exc}") from exc
+    return f"已连上 KiCad，当前板有 {len(footprints)} 个封装。"
