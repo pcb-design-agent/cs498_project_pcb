@@ -8,18 +8,47 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.config import Config
-from app.schemas.circuit import Circuit, CircuitError, from_dict
+from app.generation.symbols import PARTS
+from app.schemas.circuit import Circuit, CircuitError, UnsupportedRequest, from_dict
 from app.schemas.task import DesignTask
 
-_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "generate.md"
+_PROMPTS = Path(__file__).resolve().parent / "prompts"
+_PROMPT_PATH = _PROMPTS / "generate.md"
+_REPAIR_PATH = _PROMPTS / "repair.md"
 _API_URL = "https://api.anthropic.com/v1/messages"
 
 
 class ModelError(RuntimeError):
     """模型接口失败，或没有交出可用的响应。"""
+
+    def __init__(self, message: str, record: dict | None = None) -> None:
+        super().__init__(message)
+        self.record = record
+
+
+class CircuitRejected(ModelError):
+    """模型交回了电路，但内容不合约定。
+
+    unsupported 为 False 时，把 problems 交还给模型可以再试一次。
+    unsupported 为 True 时，是需求里有画不出来的元件，再问也没有用。
+    """
+
+    def __init__(self, problems: list[str], record: dict, unsupported: bool = False) -> None:
+        super().__init__("；".join(problems), record)
+        self.problems = problems
+        self.unsupported = unsupported
+
+
+@dataclass
+class Retry:
+    """上一轮模型的原始回复，以及它没有被接受的原因。"""
+
+    previous_text: str
+    problems: list[str]
 
 
 def request_tool_turn(
@@ -43,10 +72,8 @@ def request_tool_turn(
     )
 
 
-def propose_circuit(task: DesignTask, config: Config) -> tuple[Circuit, dict]:
-    payload = _request(task, config)
-    if payload.get("stop_reason") == "max_tokens":
-        raise ModelError("模型输出被长度截断，没有形成完整电路")
+def propose_circuit(task: DesignTask, config: Config, retry: Retry | None = None) -> tuple[Circuit, dict]:
+    payload = _request(task, config, retry)
     text = _text_of(payload)
     usage = payload.get("usage") or {}
     record = {
@@ -58,17 +85,31 @@ def propose_circuit(task: DesignTask, config: Config) -> tuple[Circuit, dict]:
             "output_tokens": usage.get("output_tokens"),
         },
     }
+    if payload.get("stop_reason") == "max_tokens":
+        raise ModelError("模型输出被长度截断，没有形成完整电路", record)
     try:
         circuit = from_dict(_extract_json(text))
+    except UnsupportedRequest as exc:
+        raise CircuitRejected(exc.items, record, unsupported=True) from exc
     except CircuitError as exc:
-        raise ModelError(str(exc)) from exc
+        raise CircuitRejected([str(exc)], record) from exc
     except json.JSONDecodeError as exc:
-        raise ModelError(f"模型返回的 JSON 无法解析: {exc}") from exc
+        raise ModelError(f"模型返回的 JSON 无法解析: {exc}", record) from exc
     return circuit, record
 
 
-def _request(task: DesignTask, config: Config) -> dict:
+def _messages(task: DesignTask, retry: Retry | None) -> list[dict]:
     instruction = _PROMPT_PATH.read_text(encoding="utf-8")
+    messages = [{"role": "user", "content": instruction + task.prompt.strip()}]
+    if retry is not None:
+        # 重问时把上一轮的回复和问题接在同一段对话后面，模型能同时看到需求、自己画的电路和错在哪。
+        problems = "\n".join(f"- {item}" for item in retry.problems)
+        messages.append({"role": "assistant", "content": retry.previous_text})
+        messages.append({"role": "user", "content": _REPAIR_PATH.read_text(encoding="utf-8") + problems})
+    return messages
+
+
+def _request(task: DesignTask, config: Config, retry: Retry | None = None) -> dict:
     body = {
         "model": config.model,
         "max_tokens": config.max_tokens,
@@ -76,12 +117,7 @@ def _request(task: DesignTask, config: Config) -> dict:
             "effort": "low",
             "format": {"type": "json_schema", "schema": _schema()},
         },
-        "messages": [
-            {
-                "role": "user",
-                "content": instruction + task.prompt.strip(),
-            }
-        ],
+        "messages": _messages(task, retry),
     }
     return _post_messages(body, config)
 
@@ -170,26 +206,18 @@ def _schema() -> dict:
         "required": ["ref", "type", "value"],
         "properties": {
             "ref": {"type": "string"},
-            "type": {
-                "type": "string",
-                "enum": [
-                    "resistor",
-                    "capacitor",
-                    "inductor",
-                    "diode",
-                    "led",
-                    "voltage_source",
-                    "ground",
-                ],
-            },
+            # 类型表只有一份，在 app/generation/symbols.py。这里不再另抄一遍。
+            "type": {"type": "string", "enum": list(PARTS)},
             "value": {"type": "string"},
         },
     }
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["components", "connections", "outputs"],
+        "required": ["unsupported", "components", "connections", "outputs"],
         "properties": {
+            # 放在最前面：模型先说清楚哪些画不出来，再写电路。
+            "unsupported": {"type": "array", "items": {"type": "string"}},
             "components": {"type": "array", "items": part},
             "connections": {
                 "type": "array",

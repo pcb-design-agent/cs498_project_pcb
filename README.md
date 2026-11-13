@@ -65,3 +65,18 @@ python -m unittest discover -s tests -v
 ```
 
 自动测试使用模拟模型响应和工具执行，覆盖工具循环、错误返回、调用限制及入口行为，不需要真实 API 密钥或 KiCad。真实 API、KiCad 文件生成、Freerouting 和插件界面仍需在配置好环境后做集成验证。
+
+## 当前进度
+
+前端进度：现在可以生成，读取 PCB 设计，但是无法生成完整的工程文件，需要以此调整 prompt。
+
+后端进度：RAG。
+
+打开方式：
+
+1. 安装 KiCad 10。
+2. 在 偏好设置 → 插件 里启用 KiCad API。
+3. 把仓库里的 plugin 目录接到 KiCad 的用户插件目录（Windows 是 文档\KiCad\10.0\plugins\）。
+4. 完全退出 KiCad 再打开。第一次要等它装完 plugin/requirements.txt，按钮才会出现。
+5. 进入 PCB 编辑器。
+6. 点顶部工具栏最右侧的蓝色图标，提示是「打开 PCB 助手」。

@@ -77,4 +77,6 @@ flowchart TD
 
 待集成验证：真实模型 API、目标机器上的 KiCad 9 环境、Freerouting 及插件完整交互。工具自身的实现范围与错误报告仍是判断能力的依据。
 
-尚未接入：ngspice 仿真、对当前打开板的模型自主修改、与用户同时编辑时的冲突处理。旧的 `app/tools/kicad_cli.py`、`ngspice.py`、`app/verification/` 仍是后续扩展位置，不表示这些功能已经由当前主流程执行。
+尚未接入：ngspice 仿真、对当前打开板的模型自主修改、与用户同时编辑时的冲突处理。旧的 `app/tools/kicad_cli.py`、`ngspice.py` 仍是后续扩展位置，不表示这些功能已经由当前主流程执行。
+
+旧路径上的 `propose_circuit` 仍会按 `app/generation/symbols.py` 里的元件表生成 JSON schema，并可以带着上一轮的问题再问一次。`app/verification/circuit_check.py` 可以在写文件前对照用户原话检查结构化电路。当前工具循环不调用这两步。
