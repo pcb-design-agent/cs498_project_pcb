@@ -1,24 +1,52 @@
-"""调用 kicad-cli，对磁盘上的工程做检查并导出网表。
+"""调用 kicad-cli，从本轮原理图导出 ngspice 要用的网表。
 
 这是 KiCad 的第二扇门。IPC 负责打开的板，本文件负责已保存的文件。
-KiCad 9 和 10 不能从 IPC 导出网表，所以仿真前必须经过这里。
+仿真前必须经过这里：ngspice 不自己编网表。
 
 谁可以调用它：
-    app/agent/runner.py。
+    app/tools/ngspice_tools.py。
 
 它可以调用谁：
     app/tools/process.py。
-    app/config.py，取得 kicad-cli 的路径。
 
 禁止：
     不连接 IPC，不修改打开的编辑器。
     不调用模型，不读取 ngspice 的结果。
-    不把 ERC 或 DRC 的违规解释成「电压不合格」。它只负责把工具的原始报告变成 ToolResult。
-    导出用的原理图必须是这一轮 generation 刚写的那一份，不另找一个旧文件。
-
-以后要交出的真实结果：
-    ERC 报告、DRC 报告、由该原理图导出的网表路径。
-    每一项都是一份 ToolResult。命令失败时 status 为 tool_error。
-    命令成功但报告里有违规时，status 仍可以是 ok，违规内容留在报告路径里，
-    由验证模块判成 design_invalid。
+    不改原理图，也不另找一份旧原理图。
 """
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.tools.process import ProcessOutput, run_command
+
+
+def export_spice_netlist(
+    schematic: Path,
+    output: Path,
+    *,
+    kicad_cli: str,
+    timeout: float,
+) -> ProcessOutput:
+    """把 schematic 导出成 spice 网表。输出文件由 kicad-cli 写入 output。"""
+    if not kicad_cli:
+        raise FileNotFoundError("找不到程序 kicad-cli")
+    if not schematic.is_file():
+        raise FileNotFoundError(f"原理图不存在: {schematic}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    return run_command(
+        [
+            kicad_cli,
+            "sch",
+            "export",
+            "netlist",
+            "--format",
+            "spice",
+            "-o",
+            str(output),
+            str(schematic),
+        ],
+        timeout=timeout,
+        cwd=schematic.parent,
+    )

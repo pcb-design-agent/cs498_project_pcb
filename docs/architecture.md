@@ -77,6 +77,8 @@ flowchart TD
 
 待集成验证：真实模型 API、目标机器上的 KiCad 9 环境、Freerouting 及插件完整交互。工具自身的实现范围与错误报告仍是判断能力的依据。
 
-尚未接入：ngspice 仿真、对当前打开板的模型自主修改、与用户同时编辑时的冲突处理。旧的 `app/tools/kicad_cli.py`、`ngspice.py` 仍是后续扩展位置，不表示这些功能已经由当前主流程执行。
+已接入：画完原理图后，模型可以调用 `verify_design` 做检索式规则检查，再调用 `export_spice_netlist` 和 `run_ngspice`。仿真使用 kicad-cli 从当前原理图导出的网表，也就是后面 `build_pcb` 采用的连接关系；它不计算铜皮。测量值是否合格由 `app/verification/requirements.py` 判定，ngspice 适配层只解析日志。
 
-旧路径上的 `propose_circuit` 仍会按 `app/generation/symbols.py` 里的元件表生成 JSON schema，并可以带着上一轮的问题再问一次。`app/verification/circuit_check.py` 可以在写文件前对照用户原话检查结构化电路。当前工具循环不调用这两步。
+尚未接入：对当前打开板的模型自主修改，以及与用户同时编辑时的冲突处理。
+
+旧路径上的 `propose_circuit` 仍会按 `app/generation/symbols.py` 里的元件表生成 JSON schema，并可以带着上一轮的问题再问一次。`app/verification/circuit_check.py` 可以在写文件前对照用户原话检查结构化电路。当前工具循环不调用旧的 `propose_circuit` 那一步；原理图画完后的检查走 `verify_design` 和 ngspice 工具。

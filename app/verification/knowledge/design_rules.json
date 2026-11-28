@@ -1,0 +1,66 @@
+[
+  {
+    "id": "led-series-resistor",
+    "title": "LED 必须串联限流电阻",
+    "keywords": ["led", "发光二极管", "限流", "指示灯"],
+    "when_present": ["LED"],
+    "rules": ["led_has_series_resistor"],
+    "text": "LED 不能直接跨在电源和地之间。它的两只引脚必须落在不同网络上，并且其中一只引脚所在的网络还要接到一只电阻的一只引脚；电阻的另一只引脚去电源或地。电阻大约是 (Vin - Vf) / I。电阻和 LED 两端都连在同一对网络上时，它们是并联，不是串联。"
+  },
+  {
+    "id": "two-pin-not-shorted",
+    "title": "两脚元件不能把自己短路",
+    "keywords": ["短路", "short", "电阻", "电容", "二极管"],
+    "when_present": ["R"],
+    "rules": ["two_pin_not_shorted"],
+    "text": "电阻、电容、电感和二极管至少有两只引脚。这两只引脚如果被放进同一个网络，元件被短路，后面的 PCB 也会把这个错误做成铜皮连接。电源连接器的两只引脚同样不能落在同一个网络上，否则电源和地被直接连在一起。"
+  },
+  {
+    "id": "connector-not-shorted",
+    "title": "电源连接器不能把两脚接成同一个网络",
+    "keywords": ["电源", "接地", "gnd", "短路", "connector"],
+    "when_present": ["J"],
+    "rules": ["connector_not_shorted"],
+    "text": "连接器代表板子对外的电源或信号。两脚连接器的两只引脚必须去两个不同的网络。如果它们在同一个网络里，原理图已经把输入短路，按这张图生成的 PCB 也会短路。"
+  },
+  {
+    "id": "voltage-divider",
+    "title": "电阻分压要有中间节点",
+    "keywords": ["分压", "voltage divider", "vout", "分压器"],
+    "when_present": [],
+    "rules": ["voltage_divider"],
+    "text": "无负载分压由两只电阻串联。上面那只的空脚接输入，下面那只的空脚接地，两只电阻共用的那个网络才是输出。只有一只电阻，或者两只电阻没有公共节点，都不是分压器。输出网络不要再被导线直接接到输入或地。"
+  },
+  {
+    "id": "rc-lowpass",
+    "title": "RC 低通是电阻串联、电容到地",
+    "keywords": ["低通", "low-pass", "lowpass", "截止频率", "rc滤波", "rc 滤波"],
+    "when_present": ["R", "C"],
+    "rules": ["rc_lowpass"],
+    "text": "一阶 RC 低通里，信号先经过电阻，电容从电阻后面的节点接到参考地（网络名通常含 GND、VSS 或 0）。电容如果和电阻并联，或者电容没有接到地，得到的就不是低通。截止频率约为 1 / (2πRC)。"
+  },
+  {
+    "id": "passive-value",
+    "title": "无源元件要写成仿真和贴片都能读的数值",
+    "keywords": ["阻值", "容值", "欧姆", "ohm", "数值"],
+    "when_present": ["R"],
+    "rules": ["passive_has_numeric_value"],
+    "text": "电阻、电容、电感的 Value 要写成 ngspice 和物料清单都能读的数，例如 330、4.7k、100n、10u。只写 R、C、LED 或带空格的说明时，网表要么仿真失败，要么采购时不知道装什么值。"
+  },
+  {
+    "id": "decoupling",
+    "title": "集成电路电源脚要有去耦电容",
+    "keywords": ["去耦", "decoupling", "bypass", "集成电路", "稳压"],
+    "when_present": ["U"],
+    "rules": ["ic_has_decoupling"],
+    "text": "集成电路或三端稳压器的电源网络上应有一只电容，这只电容的另一脚接到地。电容要在原理图里和芯片电源脚同一个网络，这样生成 PCB 时才有一颗可以靠近芯片摆放的去耦电容。"
+  },
+  {
+    "id": "simulation-vs-pcb",
+    "title": "仿真检查的是生成 PCB 所用的原理图网表",
+    "keywords": ["仿真", "ngspice", "spice", "验证", "pcb"],
+    "when_present": [],
+    "rules": [],
+    "text": "ngspice 验证的是 kicad-cli 从当前原理图导出的网表，也就是 build_pcb 用来生成 PCB 的那一份连接关系。它能发现开路、短路、工作点不存在和电压不在要求范围内。它不计算走线电阻、过孔或铜皮。原理图一改，旧的仿真和旧的 PCB 都不再算数，要重新导出网表再仿真，然后重建 PCB。"
+  }
+]

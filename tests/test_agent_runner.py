@@ -95,7 +95,7 @@ class AgentRunnerTests(unittest.TestCase):
             return runner.generate(self.task, self.config)
 
     def saved(self, name="result.json"):
-        return json.loads((self.root / name).read_text())
+        return json.loads((self.root / name).read_text(encoding="utf-8"))
 
     def test_full_tool_cycle_preserves_content_and_real_artifacts(self):
         thinking = {"type": "thinking", "thinking": "fixture", "signature": "sig"}
@@ -225,6 +225,31 @@ class AgentRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(runner.AgentError, "重复"):
             self.execute([turn(tool("same", "create_project", {"name": "design"}), tool("same", "calculate_parameters", {}))])
         self.assertEqual(self.tools.calls, [])
+
+    def test_rag_failure_and_metric_miss_are_not_tool_crashes(self):
+        project_dir = self.root / "projects" / "design"
+        project_dir.mkdir(parents=True)
+        (project_dir / "agent_state.json").write_text(json.dumps({"name": "design"}), encoding="utf-8")
+        self.tools.call = Mock(side_effect=[
+            {"ok": True, "result": {"passed": False, "coverage": "checked",
+                                    "verdict": {"status": "design_invalid", "summary": "LED 没有串联电阻。"}}},
+            {"ok": True, "result": {"passed": False, "converged": True, "measurements": {"v(out)": 0.2},
+                                    "verdict": {"status": "metric_miss", "summary": "v(out)=0.2 低于 1.5。"}}},
+        ])
+        failed = self.execute([
+            turn(tool("c1", "verify_design", {"project": "design", "query": "LED"})),
+            finish(),
+        ])
+        self.assertEqual(failed.status, "design_invalid")
+        self.assertFalse(self.requests[1][-1]["content"][0]["is_error"])
+        self.assertIn("RAG 未通过", failed.summary)
+        missed = self.execute([
+            turn(tool("c2", "run_ngspice", {"project": "design", "sources": [], "analyses": [".op"]})),
+            finish(),
+        ])
+        self.assertEqual(missed.status, "metric_miss")
+        self.assertIn("仿真 指标未达到", missed.summary)
+        self.assertIn("v(out)=0.2", missed.summary)
 
     def test_api_failure_saves_error_result_and_one_terminal_event(self):
         events = []

@@ -13,6 +13,7 @@ class ConfigTests(unittest.TestCase):
             config = load_config()
         self.assertEqual(config.max_tool_rounds, 24)
         self.assertEqual(config.max_tool_calls, 80)
+        self.assertEqual(config.ngspice_timeout, 60)
         self.assertIsNone(config.kicad_python)
         self.assertNotIn("test-secret", repr(config))
 
@@ -30,6 +31,13 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.max_tool_rounds, 8)
         self.assertEqual(config.max_tool_calls, 20)
         self.assertEqual(config.kicad_python, "/opt/kicad/python3")
+
+    def test_invalid_spice_timeout_fails_before_model_calls(self):
+        for value in ("0", "-1", "nan", "many"):
+            with self.subTest(value=value):
+                with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-secret", "NGSPICE_TIMEOUT": value}, clear=True):
+                    with self.assertRaisesRegex(ConfigError, "NGSPICE_TIMEOUT"):
+                        load_config()
 
     def test_invalid_limits_fail_before_model_calls(self):
         for name in ("PCB_MAX_TOOL_ROUNDS", "PCB_MAX_TOOL_CALLS"):

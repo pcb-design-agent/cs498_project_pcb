@@ -43,8 +43,8 @@ class CLITests(unittest.TestCase):
             pcb=Path('/tmp/test-run/demo.kicad_pcb'),
         )
         self.assertEqual(code, 0)
-        self.assertIn('原理图: /tmp/test-run/demo.kicad_sch', output)
-        self.assertIn('PCB: /tmp/test-run/demo.kicad_pcb', output)
+        self.assertIn(f"原理图: {Path('/tmp/test-run/demo.kicad_sch')}", output)
+        self.assertIn(f"PCB: {Path('/tmp/test-run/demo.kicad_pcb')}", output)
 
     def test_incomplete_result_has_nonzero_exit_code(self):
         code, output = self.run_with_result(status='limit_reached', summary='已达到工具调用上限')

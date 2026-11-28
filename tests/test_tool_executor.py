@@ -52,6 +52,10 @@ class ToolExecutorTests(unittest.TestCase):
             ("export_design", {"project": "demo", "formats": []}),
             ("route_pcb", {"project": "demo", "constraints": {"tracks": [{"net": "GND", "points": [[0, 0, 1], [1, 1]]}]}}),
             ("write_schematic", {"project": "demo", "components": [{"ref": "R1", "symbol": "Device:R", "footprint": "R"}], "connections": {"GND": []}}),
+            ("verify_design", {"project": "demo"}),
+            ("run_ngspice", {"project": "demo", "sources": [], "analyses": []}),
+            ("export_spice_netlist", {"project": "demo", "netlist": "other.cir"}),
+            ("run_ngspice", {"project": "demo", "sources": ["shell rm"], "analyses": [".include secret"]}),
         ]
         for name, arguments in cases:
             with self.subTest(name=name, arguments=arguments):
@@ -72,8 +76,14 @@ class ToolExecutorTests(unittest.TestCase):
         outside = self.workspace.parent / "outside"
         self.workspace.mkdir()
         outside.mkdir()
-        (self.workspace / "link").symlink_to(outside, target_is_directory=True)
-        for value in ("../outside", str(outside), "link/demo"):
+        values = ["../outside", str(outside)]
+        try:
+            (self.workspace / "link").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            pass
+        else:
+            values.append("link/demo")
+        for value in values:
             with self.subTest(value=value):
                 result = self.executor.call("run_erc", {"project": value})
                 self.assertFalse(result["ok"])
@@ -88,6 +98,17 @@ class ToolExecutorTests(unittest.TestCase):
                 result = self.executor.call("create_project", {"name": "demo"})
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["error_type"], type(error).__name__)
+
+    def test_rag_and_spice_stay_out_of_the_kicad_process(self):
+        rag = self.executor.call("verify_design", {"project": "demo", "query": "5V LED"})
+        spice = self.executor.call(
+            "run_ngspice",
+            {"project": "demo", "sources": ["V1 VIN 0 DC 5"], "analyses": [".op"]},
+        )
+        self.assertFalse(rag["ok"])
+        self.assertFalse(spice["ok"])
+        self.assertIn("create_project", rag["error"])
+        self.bridge.call.assert_not_called()
 
     def test_malformed_process_result_is_an_error(self):
         for result in (None, {"ok": 1}, {"ok": True}, {"ok": False}):

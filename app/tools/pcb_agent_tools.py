@@ -153,6 +153,72 @@ def _q(value):
     return json.dumps(str(value), ensure_ascii=False)
 
 
+def _passive_spice_value(value):
+    token = str(value).strip().replace('Ω', '').replace('µ', 'u').replace('μ', 'u')
+    token = token.split()[0].lower() if token else ''
+    token = re.sub(r'ohms?$', '', token)
+    token = re.sub(r'(?<=[a-z])f$', '', token)
+    if re.fullmatch(r'\d+(\.\d+)?[a-z]*', token):
+        return token
+    return None
+
+
+def _numeric_pin_sequence(pins):
+    numbers = [str(pin['number']) for pin in pins]
+    return ' '.join(sorted(numbers, key=lambda number: (not number.isdigit(), int(number) if number.isdigit() else number)))
+
+
+def _named_pin_sequence(pins, groups):
+    found = []
+    for aliases in groups:
+        number = next((
+            str(pin['number']) for pin in pins
+            if str(pin.get('name', '')).upper() in aliases or str(pin['number']).upper() in aliases
+        ), None)
+        if number is None:
+            return None
+        found.append(number)
+    return ' '.join(found)
+
+
+def _spice_annotation(comp):
+    """给原理图实例补上 KiCad 导出 spice 网表时要读的字段。"""
+    symbol_name = str(comp.get('symbol', '')).rsplit(':', 1)[-1].upper()
+    prefix = re.match(r'[A-Za-z]+', comp['ref']).group(0).upper()
+    pins = list(comp.get('pins') or [])
+    kind = None
+    if prefix in {'R', 'C', 'L'} or symbol_name in {'R', 'C', 'L'}:
+        kind = prefix if prefix in {'R', 'C', 'L'} else symbol_name
+    elif prefix == 'LED' or 'LED' in symbol_name or prefix == 'D' or symbol_name in {'D', 'DIODE'}:
+        kind = 'D'
+    elif prefix == 'Q' or symbol_name.startswith('Q_'):
+        kind = 'Q'
+    if kind in {'R', 'C', 'L'}:
+        model = _passive_spice_value(comp.get('value', ''))
+        if model is None:
+            return {
+                'enabled': 'N',
+                'reason': f"{comp['ref']} 的值 {comp.get('value')!r} 不能直接用于 ngspice，请改成 330、4.7k、100n 这样的写法",
+            }
+        return {'enabled': 'Y', 'primitive': kind, 'model': model, 'sequence': _numeric_pin_sequence(pins)}
+    if kind == 'D':
+        model = 'LED' if prefix == 'LED' or 'LED' in symbol_name else 'DIODE'
+        sequence = _named_pin_sequence(pins, [('A', 'ANODE'), ('K', 'C', 'CATHODE')]) or _numeric_pin_sequence(pins)
+        return {
+            'enabled': 'Y', 'primitive': 'D', 'model': model, 'sequence': sequence,
+            'directive': f'.model {model} D(Is=1.5e-14 N=1.9 Rs=4)',
+        }
+    if kind == 'Q':
+        model = 'PNP' if 'PNP' in symbol_name else 'NPN'
+        sequence = _named_pin_sequence(pins, [('C', 'COLLECTOR'), ('B', 'BASE'), ('E', 'EMITTER')]) or _numeric_pin_sequence(pins)
+        card = 'PNP' if model == 'PNP' else 'NPN'
+        return {
+            'enabled': 'Y', 'primitive': 'Q', 'model': model, 'sequence': sequence,
+            'directive': f'.model {model} {card}(Bf=100 Is=1e-14)',
+        }
+    return {'enabled': 'N'}
+
+
 @lru_cache(maxsize=4)
 def _library(path, mtime):
     tree = loads(Path(path).read_text(encoding='utf-8'))
@@ -352,7 +418,7 @@ class PCBTools:
             raise ValueError('This single-sheet generator supports 1–20 components')
         namespace = uuid.UUID(state['uuid'])
         uid = lambda text: str(uuid.uuid5(namespace, text))
-        references, definitions, metadata = set(), {}, []
+        references, definitions, metadata, directives = set(), {}, [], []
         for index, source in enumerate(components):
             comp = copy.deepcopy(source)
             ref = comp['ref']
@@ -375,6 +441,9 @@ class PCBTools:
                 raise ValueError('Schematic positions must be on the 1.27 mm grid')
             comp.setdefault('value', comp['symbol'].split(':', 1)[1])
             comp.setdefault('unconnected', [])
+            comp['spice'] = _spice_annotation(comp)
+            if comp['spice'].get('directive'):
+                directives.append(comp['spice']['directive'])
             embedded = copy.deepcopy(symbol)
             embedded[1] = comp['symbol']
             definitions[comp['symbol']] = dumps(embedded)
@@ -403,6 +472,16 @@ class PCBTools:
             for k, (name, value) in enumerate(values):
                 hide = '(hide yes)' if name == 'Footprint' else ''
                 props += f'(property {_q(name)} {_q(value)} (at {x + 4} {y + k * 2.54} 0) (effects (font (size 1.27 1.27)) {hide}))'
+            spice = comp['spice']
+            spice_fields = [('Spice_Netlist_Enabled', spice['enabled'])]
+            if spice['enabled'] == 'Y':
+                spice_fields.extend([
+                    ('Spice_Primitive', spice['primitive']),
+                    ('Spice_Model', spice['model']),
+                    ('Spice_Node_Sequence', spice['sequence']),
+                ])
+            for name, value in spice_fields:
+                props += f'(property {_q(name)} {_q(value)} (at {x} {y} 0) (effects (font (size 1.27 1.27)) (hide yes)))'
             pins = ''.join(f'(pin {_q(pin["number"])} (uuid {_q(uid(ref + "." + pin["number"]))}))' for pin in comp['pins'])
             parts.append(f'(symbol (lib_id {_q(comp["symbol"])}) (at {x} {y} 0) (unit 1) '
                          f'(exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) '
@@ -422,6 +501,11 @@ class PCBTools:
                 parts.append(f'(global_label {_q(assignment[endpoint])} (shape input) (at {ex} {ey} 0) '
                              f'(effects (font (size 1.27 1.27)) (justify left bottom)) '
                              f'(uuid {_q(uid(endpoint + ":label"))}))')
+        for index, directive in enumerate(dict.fromkeys(directives)):
+            parts.append(
+                f'(text {_q(directive)} (at 254 {10 + index * 2.54} 0) '
+                f'(effects (font (size 1.27 1.27))) (uuid {_q(uid("spice:" + directive))}))'
+            )
         parts.append('(sheet_instances (path "/" (page "1"))))')
         output = '\n'.join(parts)
         # Have KiCad parse a temporary schematic before committing the update.
@@ -449,7 +533,9 @@ class PCBTools:
                       'schematic_revision': hashlib.sha256(output.encode()).hexdigest()})
         _json_write(path / 'agent_state.json', state)
         return {'schematic': str(base.with_suffix('.kicad_sch')), 'component_count': len(metadata),
-                'net_count': len(connections), 'connectivity_verified': True}
+                'net_count': len(connections), 'connectivity_verified': True,
+                'spice_components': sum(comp['spice']['enabled'] == 'Y' for comp in metadata),
+                'spice_skipped': [comp['spice']['reason'] for comp in metadata if comp['spice'].get('reason')]}
 
     def _check(self, project, kind, parity=True):
         path, state, base = self._project(project)

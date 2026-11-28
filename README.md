@@ -18,6 +18,7 @@ export ANTHROPIC_API_KEY='你的 API 密钥'
 export ANTHROPIC_MODEL='你的账户可用的 Claude 模型 ID'
 export KICAD_PYTHON='/实际路径/能导入pcbnew的Python'
 export KICAD_CLI='/实际路径/KiCad9/kicad-cli'
+export NGSPICE='/实际路径/ngspice'
 export KICAD9_SYMBOL_DIR='/实际路径/KiCad9/symbols'
 export KICAD9_FOOTPRINT_DIR='/实际路径/KiCad9/footprints'
 # 可选：自动布线
@@ -36,7 +37,9 @@ export FREEROUTING_JAR='/实际路径/freerouting.jar'
 python -m app.cli "创建一个 5V 输入、LED 和限流电阻的工程，完成原理图、PCB 和 ERC/DRC 检查"
 ```
 
-模型会根据需求调用 12 个工具中的适当工具。仅计算参数或查询元件的任务不一定生成原理图或 PCB，命令行只显示实际存在的文件路径。检查发现设计违规时，报告会返回模型用于修正；达到调用限制或环境配置错误时，会保留已有日志和文件并报告失败。
+模型会根据需求调用 KiCad 工具，以及原理图画完之后的 RAG 验证和 ngspice 仿真。仅计算参数或查询元件的任务不一定生成原理图或 PCB，命令行只显示实际存在的文件路径。检查或仿真发现设计问题时，报告会返回模型用于修正；达到调用限制或环境配置错误时，会保留已有日志和文件并报告失败。
+
+仿真需要本机可执行的 `kicad-cli` 和 `ngspice`。可以用 `KICAD_CLI`、`NGSPICE` 指定程序，用 `NGSPICE_TIMEOUT` 指定仿真超时（秒，默认 60）。仿真检查的是生成 PCB 所用的原理图网表，不代替 DRC，也不计算走线电阻。
 
 运行输出保存在 `runs/<run_id>/`，工具工程位于该目录下的 `projects/`。`model.json` 保存模型轮次，`conversation.json` 保存消息历史，`tool_calls.json` 保存有序调用及结果，`events.jsonl` 保存界面事件，`result.json` 保存最终状态与产物。这些目录已被 Git 忽略。
 
@@ -56,7 +59,13 @@ python -m app.cli "创建一个 5V 输入、LED 和限流电阻的工程，完�
 - `app/tools/pcb_agent_tools.py`：实际工具实现与 `KiCadToolBridge` 子进程接口。
 - `app/config.py`：模型、密钥、解释器和调用上限配置。
 
-旧的 `app/generation/` 和 `Circuit` JSON 生成代码仍保留，但新的工具循环不会把旧格式数据直接传给新工具。ngspice 仿真及实时自动改板尚未接入这条流程。
+旧的 `app/generation/` 和 `Circuit` JSON 生成代码仍保留，但新的工具循环不会把旧格式数据直接传给新工具。实时自动改当前打开的板尚未接入这条流程。
+
+原理图画完后的验证：
+
+- `verify_design` 从 `app/verification/knowledge/design_rules.json` 检索与这张图和用户要求相关的资料，只执行检索结果点名的规则。
+- `export_spice_netlist` 用 kicad-cli 导出当前原理图的 spice 网表。
+- `run_ngspice` 在这份网表上运行批处理仿真。调用方给出的电压范围不满足时，结果是 `metric_miss`，不是工具崩溃。
 
 ## 验证
 
@@ -70,7 +79,7 @@ python -m unittest discover -s tests -v
 
 前端进度：现在可以生成，读取 PCB 设计，但是无法生成完整的工程文件，需要以此调整 prompt。
 
-后端进度：RAG。
+后端进度：原理图画完后可以做 RAG 验证，并用 ngspice 仿真检查生成 PCB 所用的网表。
 
 打开方式：
 

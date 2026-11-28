@@ -1,7 +1,8 @@
 """Claude-format tool definitions for the PCB agent.
 
-This module only describes tools. The actual implementations are in pcb_agent_tools.py.
-It performs no KiCad operations or API calls on import.
+This module only describes tools. KiCad implementations are in pcb_agent_tools.py.
+RAG verification is in app/verification/rag.py. ngspice tools are in ngspice_tools.py.
+It performs no KiCad, ngspice, or API calls on import.
 
 Usage:
     from pcb_tool_definitions import tools
@@ -13,7 +14,8 @@ Usage:
     # result = tool_registry[block.name](**block.input)
     # Return result to Claude in a matching tool_result block.
 
-All 12 definitions match the existing TOOL_SCHEMAS in pcb_agent_tools.py.
+The first 12 definitions match TOOL_SCHEMAS in pcb_agent_tools.py.
+verify_design, export_spice_netlist and run_ngspice run in the main process.
 Coordinates: mm; rotation: degrees.
 calculate_parameters target keys:
     led_resistor: vin (V), vf (V), current (A)
@@ -22,6 +24,9 @@ calculate_parameters target keys:
 
 These are client tools in Anthropic format (name, description, input_schema).
 """
+
+from app.tools.ngspice_tools import tools as _NGSPICE_TOOLS
+from app.verification.rag import TOOL as _RAG_TOOL
 
 tools = [
     {
@@ -333,6 +338,8 @@ tools = [
         }
     }
 ]
+
+tools.extend([_RAG_TOOL, *_NGSPICE_TOOLS])
 
 # Optional compatibility alias.
 TOOL_SCHEMAS = tools

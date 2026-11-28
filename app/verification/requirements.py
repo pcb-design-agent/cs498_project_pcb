@@ -1,25 +1,56 @@
-"""根据真实的工具结果和任务指标，写下这一轮的判定。
+"""根据真实的仿真输出和调用方给出的范围，写下这一轮的判定。
 
 四种 status 的含义要分开，执行器据此决定下一步：
 
-    pass：检查和仿真都完成，指标也满足。
-    design_invalid：工具跑完了，但原理图、网表或 PCB 报告里有设计错误，或仿真不收敛。
-    metric_miss：仿真正常结束，但测量值不在任务给出的范围内。
-    tool_error：程序没装、超时、IPC 连不上、模型通信失败。
+    pass：仿真正常结束；如果给出了范围，测量值也都落在里面。
+    design_invalid：仿真进程跑完了，但没有收敛，或网表里没有可计算的电路。
+    metric_miss：仿真正常结束，但测量值不在调用方给出的范围内。
+    tool_error：程序没装、超时、通信失败。这个状态不在这里产生。
 
 谁可以调用它：
-    app/agent/runner.py。
-
-它可以调用谁：
-    app/schemas/task.py，只读合格指标。
-    app/schemas/results.py，读取 ToolResult，写入 RunResult。
+    app/tools/ngspice_tools.py。
 
 禁止：
     不运行 KiCad、ngspice 或模型。
     不修改电路来让判定变成通过。
-    不把 tool_error 送给模型当作「请重画电路」的理由。
-    指标的数字来自任务和仿真输出文件，不在这里写死某个电路的期望电压。
-
-以后要交出的真实结果：
-    一份 RunResult。summary 要能直接显示在插件窗口里。
+    不把某个电路的期望电压写死在这里。范围只能来自这次调用。
 """
+
+from __future__ import annotations
+
+
+def judge_simulation(
+    measurements: dict[str, float],
+    expectations: list[dict] | None,
+    *,
+    converged: bool,
+    note: str = "",
+) -> dict:
+    """返回 status 和一句可以直接放进结果里的 summary。"""
+    if not converged:
+        summary = note.strip() or "仿真没有得到可用的工作点。"
+        return {"status": "design_invalid", "summary": summary}
+    misses: list[str] = []
+    for item in expectations or []:
+        name = str(item["name"]).strip().lower()
+        if name not in measurements:
+            misses.append(f"没有测到 {name}")
+            continue
+        value = measurements[name]
+        low = item.get("min")
+        high = item.get("max")
+        if low is not None and value < low:
+            misses.append(f"{name}={_format(value)} 低于 {low}")
+        elif high is not None and value > high:
+            misses.append(f"{name}={_format(value)} 高于 {high}")
+    if misses:
+        return {"status": "metric_miss", "summary": "仿真已结束，但" + "；".join(misses) + "。"}
+    if expectations:
+        return {"status": "pass", "summary": "仿真结束，测量值落在给出的范围内。"}
+    if measurements:
+        return {"status": "pass", "summary": "仿真正常结束，已记录测量值。"}
+    return {"status": "pass", "summary": note.strip() or "仿真正常结束。"}
+
+
+def _format(value: float) -> str:
+    return f"{value:.6g}"

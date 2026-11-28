@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import math
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +27,9 @@ class Config:
     max_tool_rounds: int = 24
     max_tool_calls: int = 80
     kicad_python: str | None = None
+    kicad_cli: str | None = None
+    ngspice: str | None = None
+    ngspice_timeout: float = 60
 
     def __repr__(self) -> str:
         return f"Config(model={self.model!r})"
@@ -46,7 +51,21 @@ def load_config() -> Config:
         max_tool_rounds=_positive_int("PCB_MAX_TOOL_ROUNDS", 24),
         max_tool_calls=_positive_int("PCB_MAX_TOOL_CALLS", 80),
         kicad_python=os.environ.get("KICAD_PYTHON", "").strip() or None,
+        kicad_cli=os.environ.get("KICAD_CLI", "").strip() or shutil.which("kicad-cli"),
+        ngspice=os.environ.get("NGSPICE", "").strip() or shutil.which("ngspice"),
+        ngspice_timeout=_positive_float("NGSPICE_TIMEOUT", 60),
     )
+
+
+def _positive_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, str(default)).strip()
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} 必须是正数。") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ConfigError(f"{name} 必须是正数。")
+    return value
 
 
 def _positive_int(name: str, default: int) -> int:

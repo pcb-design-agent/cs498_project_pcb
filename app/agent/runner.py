@@ -18,6 +18,13 @@ from app.tools.pcb_tool_definitions import tools as TOOL_DEFINITIONS
 _PROMPT_PATH = Path(__file__).resolve().parents[1] / "llm/prompts/tools.md"
 _TOOL_NAMES = {tool["name"] for tool in TOOL_DEFINITIONS}
 _BOARD_MUTATIONS = {"build_pcb", "place_components", "route_pcb", "fill_zones"}
+_CHECK_TOOLS = {
+    "run_erc": "erc",
+    "run_drc": "drc",
+    "verify_design": "rag",
+    "run_ngspice": "spice",
+}
+_VERDICTS = {"pass", "design_invalid", "metric_miss"}
 
 
 class AgentError(RuntimeError):
@@ -58,8 +65,8 @@ class _Observations:
             self.checks.pop(project, None)
         elif name in _BOARD_MUTATIONS:
             self.checks.get(project, {}).pop("drc", None)
-        elif name in {"run_erc", "run_drc"}:
-            self.checks.get(project, {}).pop(name[4:], None)
+        elif name in _CHECK_TOOLS:
+            self.checks.get(project, {}).pop(_CHECK_TOOLS[name], None)
 
     def observe(self, name: str, arguments: object, output: dict) -> None:
         project = self.project_key(arguments)
@@ -86,8 +93,8 @@ class _Observations:
         if not project:
             return
         checks = self.checks.setdefault(project, {})
-        if name in {"run_erc", "run_drc"}:
-            checks[name[4:]] = result
+        if name in _CHECK_TOOLS:
+            checks[_CHECK_TOOLS[name]] = result
         elif name in {"route_pcb", "export_design"}:
             for kind in ("erc", "drc"):
                 if isinstance(result.get(kind), dict):
@@ -119,10 +126,21 @@ class _Observations:
     def status(self, projects: list[dict]) -> str:
         if self.errors:
             return "tool_error"
-        if any(check.get("passed") is False for checks in self.checks.values() for check in checks.values()):
+        seen = []
+        for checks in self.checks.values():
+            for check in checks.values():
+                if not isinstance(check, dict):
+                    continue
+                verdict = check.get("verdict")
+                verdict_status = verdict.get("status") if isinstance(verdict, dict) else None
+                if verdict_status in _VERDICTS:
+                    seen.append(verdict_status)
+                elif check.get("passed") is False:
+                    seen.append("design_invalid")
+        if "design_invalid" in seen or any(project["board_stale"] for project in projects):
             return "design_invalid"
-        if any(project["board_stale"] for project in projects):
-            return "design_invalid"
+        if "metric_miss" in seen:
+            return "metric_miss"
         return "completed"
 
 
@@ -134,7 +152,13 @@ def generate(
     run = create_run(task)
     workspace = (run.path / "projects").resolve()
     observations = _Observations(workspace)
-    executor = ToolExecutor(workspace, config.kicad_python)
+    executor = ToolExecutor(
+        workspace,
+        config.kicad_python,
+        ngspice=config.ngspice,
+        ngspice_timeout=config.ngspice_timeout,
+        kicad_cli=config.kicad_cli,
+    )
     events: list[Event] = []
     messages = [{"role": "user", "content": task.prompt.strip()}]
     turns: list[dict] = []
@@ -260,7 +284,7 @@ def _output_files(output: dict, workspace: Path) -> list[str]:
     def visit(value: object) -> None:
         if isinstance(value, dict):
             for key, item in value.items():
-                if key in {"schematic", "pcb", "report"} and isinstance(item, str):
+                if key in {"schematic", "pcb", "report", "netlist", "log"} and isinstance(item, str):
                     if _real_file(Path(item), workspace):
                         paths.append(item)
                 elif key == "files" and isinstance(item, list):
@@ -277,6 +301,11 @@ def _tool_message(name: str, output: dict) -> str:
         return f"{name} 失败：{output.get('error', '未知错误')}"
     result = output.get("result")
     if isinstance(result, dict):
+        verdict = result.get("verdict")
+        if isinstance(verdict, dict) and verdict.get("status") == "metric_miss":
+            return f"{name}：指标未达到。{verdict.get('summary', '')}"
+        if "passed" in result and "error_count" not in result:
+            return f"{name}：{'通过' if result['passed'] else '未通过'}"
         if "passed" in result:
             return f"{name}：{'通过' if result['passed'] else '未通过'}，{result.get('error_count', 0)} 个错误，{result.get('warning_count', 0)} 个警告"
         if result.get("exported") is False:
@@ -293,10 +322,27 @@ def _summary(text: str, observations: _Observations, projects: list[dict]) -> st
             lines.append("PCB 已过期，需要重新调用 build_pcb。")
         checks = observations.checks.get(project["project"], {})
         labels = []
-        for kind in ("erc", "drc"):
-            passed = checks.get(kind, {}).get("passed")
-            labels.append(f"{kind.upper()} {'通过' if passed is True else '未通过' if passed is False else '未检查当前版本'}")
+        for kind, label in (("erc", "ERC"), ("drc", "DRC"), ("rag", "RAG"), ("spice", "仿真")):
+            check = checks.get(kind, {})
+            if not isinstance(check, dict):
+                check = {}
+            verdict = check.get("verdict") if isinstance(check.get("verdict"), dict) else {}
+            if check.get("coverage") == "none":
+                labels.append(f"{label} 未检索到适用规则")
+            elif verdict.get("status") == "metric_miss":
+                labels.append(f"{label} 指标未达到")
+            elif verdict.get("status") == "pass" or check.get("passed") is True:
+                labels.append(f"{label} 通过")
+            elif verdict.get("status") == "design_invalid" or check.get("passed") is False:
+                labels.append(f"{label} 未通过")
+            else:
+                labels.append(f"{label} 未检查当前版本")
         lines.append("；".join(labels) + "。")
+        for kind, title in (("rag", "RAG"), ("spice", "仿真")):
+            verdict = checks.get(kind, {})
+            verdict = verdict.get("verdict") if isinstance(verdict, dict) else None
+            if isinstance(verdict, dict) and verdict.get("summary"):
+                lines.append(f"{title}：{verdict['summary']}")
     if observations.errors:
         lines.append("尚未解决的工具错误：" + "；".join(f"{name}: {error}" for (name, _), error in observations.errors.items()))
     return "\n".join(lines)
