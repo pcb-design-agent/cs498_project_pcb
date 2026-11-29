@@ -1,4 +1,4 @@
-"""调度模型选择工具，顺序执行，并把真实结果交回模型。"""
+"""Dispatch the tools the model selects, run them in order, and return the real results to the model."""
 
 from __future__ import annotations
 
@@ -7,28 +7,22 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.agent.resume import append_user_turn, repair_messages
 from app.config import Config
 from app.llm.client import ModelError, request_tool_turn
 from app.schemas.events import Event
 from app.schemas.task import DesignTask
-from app.storage.workspace import create_run
+from app.storage.workspace import RunDirectory, create_run, open_run
 from app.tools.executor import ToolExecutor
 from app.tools.pcb_tool_definitions import tools as TOOL_DEFINITIONS
 
 _PROMPT_PATH = Path(__file__).resolve().parents[1] / "llm/prompts/tools.md"
 _TOOL_NAMES = {tool["name"] for tool in TOOL_DEFINITIONS}
 _BOARD_MUTATIONS = {"build_pcb", "place_components", "route_pcb", "fill_zones"}
-_CHECK_TOOLS = {
-    "run_erc": "erc",
-    "run_drc": "drc",
-    "verify_design": "rag",
-    "run_ngspice": "spice",
-}
-_VERDICTS = {"pass", "design_invalid", "metric_miss"}
 
 
 class AgentError(RuntimeError):
-    """工具循环无法继续；已完成的调用和文件仍保留在运行目录。"""
+    """The tool loop cannot continue; completed calls and files are kept in the run directory."""
 
 
 @dataclass
@@ -65,14 +59,14 @@ class _Observations:
             self.checks.pop(project, None)
         elif name in _BOARD_MUTATIONS:
             self.checks.get(project, {}).pop("drc", None)
-        elif name in _CHECK_TOOLS:
-            self.checks.get(project, {}).pop(_CHECK_TOOLS[name], None)
+        elif name in {"run_erc", "run_drc"}:
+            self.checks.get(project, {}).pop(name[4:], None)
 
     def observe(self, name: str, arguments: object, output: dict) -> None:
         project = self.project_key(arguments)
         key = (name, project)
         if not output["ok"]:
-            self.errors[key] = output.get("error", "工具调用失败")
+            self.errors[key] = output.get("error", "Tool call failed")
             return
         self.errors.pop(key, None)
         # A corrected declared call can recover from an earlier unknown tool name.
@@ -93,12 +87,33 @@ class _Observations:
         if not project:
             return
         checks = self.checks.setdefault(project, {})
-        if name in _CHECK_TOOLS:
-            checks[_CHECK_TOOLS[name]] = result
+        if name in {"run_erc", "run_drc"}:
+            checks[name[4:]] = result
         elif name in {"route_pcb", "export_design"}:
             for kind in ("erc", "drc"):
                 if isinstance(result.get(kind), dict):
                     checks[kind] = result[kind]
+
+    def restore(self, result: object) -> None:
+        """Re-register the projects and ERC/DRC results that an earlier turn of this run saved in result.json."""
+        if not isinstance(result, dict):
+            return
+        for project in result.get("projects") or []:
+            name = project.get("project") if isinstance(project, dict) else None
+            if not isinstance(name, str):
+                continue
+            try:
+                path = Path(name).resolve()
+                inside = path.is_relative_to(self.workspace) and path.is_dir()
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if inside and str(path) not in self.projects:
+                self.projects.append(str(path))
+        saved = result.get("checks")
+        if isinstance(saved, dict):
+            for project, checks in saved.items():
+                if project in self.projects and isinstance(checks, dict):
+                    self.checks[project] = checks
 
     def artifacts(self) -> list[dict]:
         projects = []
@@ -126,21 +141,10 @@ class _Observations:
     def status(self, projects: list[dict]) -> str:
         if self.errors:
             return "tool_error"
-        seen = []
-        for checks in self.checks.values():
-            for check in checks.values():
-                if not isinstance(check, dict):
-                    continue
-                verdict = check.get("verdict")
-                verdict_status = verdict.get("status") if isinstance(verdict, dict) else None
-                if verdict_status in _VERDICTS:
-                    seen.append(verdict_status)
-                elif check.get("passed") is False:
-                    seen.append("design_invalid")
-        if "design_invalid" in seen or any(project["board_stale"] for project in projects):
+        if any(check.get("passed") is False for checks in self.checks.values() for check in checks.values()):
             return "design_invalid"
-        if "metric_miss" in seen:
-            return "metric_miss"
+        if any(project["board_stale"] for project in projects):
+            return "design_invalid"
         return "completed"
 
 
@@ -148,22 +152,39 @@ def generate(
     task: DesignTask,
     config: Config,
     on_event: Callable[[Event], None] | None = None,
+    resume: bool = False,
 ) -> GenerateResult:
-    run = create_run(task)
+    """Run the agent on one user message.
+
+    With resume=True the run folder named by task.run_id is reopened: the agent
+    gets the earlier conversation back (so it remembers what it already did) and
+    keeps working in the same project folder. If that folder no longer exists, a
+    new run starts and the user is told.
+    """
+    run = open_run(task.run_id) if resume else None
+    resumed = run is not None
+    if run is None:
+        run = create_run(task)
     workspace = (run.path / "projects").resolve()
     observations = _Observations(workspace)
-    executor = ToolExecutor(
-        workspace,
-        config.kicad_python,
-        ngspice=config.ngspice,
-        ngspice_timeout=config.ngspice_timeout,
-        kicad_cli=config.kicad_cli,
-    )
+    executor = ToolExecutor(workspace, config.kicad_python)
     events: list[Event] = []
-    messages = [{"role": "user", "content": task.prompt.strip()}]
+    history: list[dict] = []
     turns: list[dict] = []
     calls: list[dict] = []
-    used_ids: set[str] = set()
+    if resumed:
+        # Read everything BEFORE the first save_history() overwrites these files.
+        history = repair_messages(_read_json(run, "conversation.json", []))
+        turns = _read_json(run, "model.json", {}).get("turns")
+        turns = turns if isinstance(turns, list) else []
+        calls = _read_json(run, "tool_calls.json", [])
+        observations.restore(_read_json(run, "result.json", {}))
+    messages = append_user_turn(history, task.prompt.strip())
+    # The tool-call limit applies to this message only, not to the whole chat.
+    calls_before = len(calls)
+    used_ids = _tool_call_ids(history) | {
+        c["id"] for c in calls if isinstance(c, dict) and isinstance(c.get("id"), str)
+    }
 
     def record(event: Event) -> None:
         events.append(event)
@@ -197,27 +218,33 @@ def generate(
         )
 
     record(Event("user_message", task.prompt))
+    if resume and not resumed:
+        record(Event(
+            "step_started",
+            "The previous session's files were not found; starting a new agent session.",
+            "resume",
+        ))
     save_history()
     try:
         system = _PROMPT_PATH.read_text(encoding="utf-8")
         system += f"\nThis run's project workspace is: {workspace}\n"
         for round_number in range(1, config.max_tool_rounds + 1):
-            record(Event("step_started", f"模型正在规划第 {round_number} 轮操作", "model"))
+            record(Event("step_started", f"Model is planning round {round_number}", "model"))
             response = request_tool_turn(messages, config, tools=TOOL_DEFINITIONS, system=system)
             turns.append(response)
             content = response.get("content")
             if not isinstance(content, list) or any(not isinstance(block, dict) for block in content):
-                raise AgentError("模型回复缺少有效的 content 数组。")
+                raise AgentError("Model reply is missing a valid content array.")
             messages.append({"role": "assistant", "content": content})
             save_history()
             stop = response.get("stop_reason")
             if stop == "max_tokens":
-                raise AgentError("模型输出达到 token 上限，未执行本轮可能不完整的工具调用。")
+                raise AgentError("Model output hit the token limit; this round's possibly incomplete tool calls were not executed.")
             tool_calls = [block for block in content if block.get("type") == "tool_use"]
             if stop == "end_turn" and not tool_calls:
                 text = "\n".join(str(b.get("text", "")) for b in content if b.get("type") == "text").strip()
                 if not text:
-                    raise AgentError("模型结束了调用，但没有返回总结。")
+                    raise AgentError("The model ended its turn but returned no summary.")
                 projects = observations.artifacts()
                 status = observations.status(projects)
                 summary = _summary(text, observations, projects)
@@ -226,24 +253,24 @@ def generate(
                 record(Event("run_finished", summary, artifact_paths=paths))
                 return result
             if stop != "tool_use" or not tool_calls:
-                raise AgentError(f"模型未正常结束或请求工具：stop_reason={stop!r}。")
-            if len(calls) + len(tool_calls) > config.max_tool_calls:
-                raise AgentError(f"已达到工具调用上限 {config.max_tool_calls}，未执行本轮工具。")
+                raise AgentError(f"Model neither finished normally nor requested tools: stop_reason={stop!r}.")
+            if len(calls) - calls_before + len(tool_calls) > config.max_tool_calls:
+                raise AgentError(f"Tool call limit {config.max_tool_calls} reached; this round's tools were not executed.")
             # Validate all IDs before executing any side effects from this batch.
             batch_ids = set()
             for block in tool_calls:
                 call_id = block.get("id")
                 if not isinstance(call_id, str) or not call_id or call_id in used_ids | batch_ids:
-                    raise AgentError("模型返回了缺失或重复的工具调用 ID。")
+                    raise AgentError("Model returned a missing or duplicate tool call ID.")
                 if not isinstance(block.get("name"), str):
-                    raise AgentError("模型返回的工具名必须是字符串。")
+                    raise AgentError("Tool name returned by the model must be a string.")
                 batch_ids.add(call_id)
             used_ids.update(batch_ids)
             results = []
             for block in tool_calls:
                 name, arguments = block["name"], block.get("input")
                 step = block["id"]
-                record(Event("step_started", f"正在调用 {name}", step))
+                record(Event("step_started", f"Calling {name}", step))
                 call = {"round": round_number, "id": step, "name": name, "arguments": arguments}
                 calls.append(call)
                 save_history()
@@ -263,7 +290,7 @@ def generate(
                 record(Event("step_finished", _tool_message(name, output), step, _output_files(output, workspace)))
             messages.append({"role": "user", "content": results})
             save_history()
-        raise AgentError(f"已达到模型调用轮数上限 {config.max_tool_rounds}，运行记录已保存。")
+        raise AgentError(f"Model round limit {config.max_tool_rounds} reached; run log saved.")
     except (AgentError, ModelError, OSError) as exc:
         summary = str(exc)
         save_history()
@@ -272,6 +299,25 @@ def generate(
         if isinstance(exc, (AgentError, ModelError)):
             raise
         raise AgentError(summary) from exc
+
+
+def _read_json(run: RunDirectory, name: str, default):
+    """Read a JSON file from the run folder; return default if it is missing, broken, or the wrong shape."""
+    try:
+        data = run.read_json(name)
+    except (OSError, ValueError):
+        return default
+    return data if isinstance(data, type(default)) else default
+
+
+def _tool_call_ids(messages: list[dict]) -> set[str]:
+    return {
+        block["id"]
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for block in message["content"]
+        if isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("id"), str)
+    }
 
 
 def _real_file(path: Path, workspace: Path) -> bool:
@@ -284,7 +330,7 @@ def _output_files(output: dict, workspace: Path) -> list[str]:
     def visit(value: object) -> None:
         if isinstance(value, dict):
             for key, item in value.items():
-                if key in {"schematic", "pcb", "report", "netlist", "log"} and isinstance(item, str):
+                if key in {"schematic", "pcb", "report"} and isinstance(item, str):
                     if _real_file(Path(item), workspace):
                         paths.append(item)
                 elif key == "files" and isinstance(item, list):
@@ -298,58 +344,43 @@ def _output_files(output: dict, workspace: Path) -> list[str]:
 
 def _tool_message(name: str, output: dict) -> str:
     if not output["ok"]:
-        return f"{name} 失败：{output.get('error', '未知错误')}"
+        return f"{name} failed: {output.get('error', 'unknown error')}"
     result = output.get("result")
     if isinstance(result, dict):
-        verdict = result.get("verdict")
-        if isinstance(verdict, dict) and verdict.get("status") == "metric_miss":
-            return f"{name}：指标未达到。{verdict.get('summary', '')}"
-        if "passed" in result and "error_count" not in result:
-            return f"{name}：{'通过' if result['passed'] else '未通过'}"
         if "passed" in result:
-            return f"{name}：{'通过' if result['passed'] else '未通过'}，{result.get('error_count', 0)} 个错误，{result.get('warning_count', 0)} 个警告"
+            return f"{name}: {'passed' if result['passed'] else 'failed'}, {result.get('error_count', 0)} errors, {result.get('warning_count', 0)} warnings"
         if result.get("exported") is False:
-            return f"{name} 未导出：{result.get('reason', '')}"
-    return f"{name} 已完成"
+            return f"{name} not exported: {result.get('reason', '')}"
+    return f"{name} completed"
 
 
 def _summary(text: str, observations: _Observations, projects: list[dict]) -> str:
     lines = [text]
     for project in projects:
         actual = [Path(project[key]).name for key in ("schematic", "pcb") if project[key]]
-        lines.append(f"实际文件（{Path(project['project']).name}）：{'、'.join(actual) or '尚未生成原理图或 PCB'}。")
+        lines.append(f"Actual files ({Path(project['project']).name}): {', '.join(actual) or 'no schematic or PCB generated yet'}.")
         if project["board_stale"]:
-            lines.append("PCB 已过期，需要重新调用 build_pcb。")
+            lines.append("The PCB is stale; call build_pcb again.")
         checks = observations.checks.get(project["project"], {})
         labels = []
-        for kind, label in (("erc", "ERC"), ("drc", "DRC"), ("rag", "RAG"), ("spice", "仿真")):
-            check = checks.get(kind, {})
-            if not isinstance(check, dict):
-                check = {}
-            verdict = check.get("verdict") if isinstance(check.get("verdict"), dict) else {}
-            if check.get("coverage") == "none":
-                labels.append(f"{label} 未检索到适用规则")
-            elif verdict.get("status") == "metric_miss":
-                labels.append(f"{label} 指标未达到")
-            elif verdict.get("status") == "pass" or check.get("passed") is True:
-                labels.append(f"{label} 通过")
-            elif verdict.get("status") == "design_invalid" or check.get("passed") is False:
-                labels.append(f"{label} 未通过")
-            else:
-                labels.append(f"{label} 未检查当前版本")
-        lines.append("；".join(labels) + "。")
-        for kind, title in (("rag", "RAG"), ("spice", "仿真")):
-            verdict = checks.get(kind, {})
-            verdict = verdict.get("verdict") if isinstance(verdict, dict) else None
-            if isinstance(verdict, dict) and verdict.get("summary"):
-                lines.append(f"{title}：{verdict['summary']}")
+        for kind in ("erc", "drc"):
+            passed = checks.get(kind, {}).get("passed")
+            labels.append(f"{kind.upper()} {'passed' if passed is True else 'failed' if passed is False else 'not checked for current version'}")
+        lines.append("; ".join(labels) + ".")
     if observations.errors:
-        lines.append("尚未解决的工具错误：" + "；".join(f"{name}: {error}" for (name, _), error in observations.errors.items()))
+        lines.append("Unresolved tool errors: " + "; ".join(f"{name}: {error}" for (name, _), error in observations.errors.items()))
     return "\n".join(lines)
 
 
 def describe_open_board() -> str:
-    """读取 KiCad 里正在打开的板，返回窗口可以直接显示的一句话。"""
+    """Read the board currently open in KiCad and return one sentence the window can display."""
     from app.kicad_ipc.board_edit import summarize_open_board
 
     return summarize_open_board()
+
+
+def open_project_dir() -> Path:
+    """Folder of the KiCad project that owns the board open in the editor."""
+    from app.kicad_ipc.board_edit import open_project_dir as _open_project_dir
+
+    return _open_project_dir()

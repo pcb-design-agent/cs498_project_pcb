@@ -1,44 +1,75 @@
-"""读取并修改当前打开的 PCB。
+"""Read and modify the PCB that is currently open.
 
-板的本体在 KiCad 编辑器的内存里。用户可能还没保存，所以当前状态以编辑器为准，
-不以磁盘上的 .kicad_pcb 为准。
+The board itself lives in the memory of the KiCad editor. The user may not have
+saved yet, so the editor is the source of truth for the current state, not the
+.kicad_pcb file on disk.
 
-谁可以调用它：
-    app/agent/runner.py。
+Who calls it:
+    app/agent/runner.py.
 
-它可以调用谁：
-    app/kicad_ipc/connection.py。
+What it may call:
+    app/kicad_ipc/connection.py.
 
-禁止：
-    不调用模型，不写原理图，不运行 ngspice 或 kicad-cli。
-    不在本文件里规划「应该把元件放到哪」。位置来自 generation/pcb.py 给出的修改说明。
-    不覆盖刚刚被用户改过的对象。写入前重新读取目标，核对这些项：
-        目标是否还在；
-        位置是否仍是规划时看到的位置；
-        对象是否被锁定；
-        坐标和单位是否合法；
-        编辑器是否正忙。
-    任一不满足，就把冲突交回执行器，不写入。
-    超时之后先查询这次修改是否已经出现在板上，再决定要不要重试，避免同一个封装被放两次。
+Forbidden:
+    Do not call the model, write schematics, or run ngspice or kicad-cli.
+    Do not plan "where components should go" in this file. Positions come from
+    the change descriptions given by generation/pcb.py.
+    Do not overwrite objects the user just changed. Before writing, re-read the
+    target and check these:
+        the target still exists;
+        its position is still the one seen when planning;
+        the object is not locked;
+        the coordinates and units are valid;
+        the editor is not busy.
+    If any check fails, hand the conflict back to the executor and do not write.
+    After a timeout, first query whether this change already appeared on the
+    board before deciding whether to retry, so the same footprint is not placed twice.
 
-以后要交出的真实结果：
-    读取：当前封装的稳定标识、参考名、位置、锁定状态。
-    写入：一次提交到 KiCad 撤销栈的修改；或一份说明冲突原因的失败结果。
-    多项修改合成一次撤销，使用户可以单独撤销助手的这一步。
+Actual results to deliver later:
+    Reading: the stable identifier, reference, position and lock state of each footprint.
+    Writing: one change committed to KiCad's undo stack, or a failure result that
+    explains the conflict.
+    Several changes are merged into one undo step, so the user can undo the
+    assistant's step on its own.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from app.kicad_ipc.connection import KiCadConnectionError, open_client
 
 
 def summarize_open_board() -> str:
-    """读取当前打开的板，返回封装数量。位置和锁定状态还没有从这里交出。"""
+    """Read the board that is open and return the footprint count. Positions and lock state are not handed out from here yet."""
     kicad = open_client()
     try:
         footprints = kicad.get_board().get_footprints()
     except KiCadConnectionError:
         raise
     except Exception as exc:
-        raise KiCadConnectionError(f"读不到当前打开的板: {exc}") from exc
-    return f"已连上 KiCad，当前板有 {len(footprints)} 个封装。"
+        raise KiCadConnectionError(f"Cannot read the board that is currently open: {exc}") from exc
+    return f"Connected to KiCad; the current board has {len(footprints)} footprints."
+
+
+def open_project_dir() -> Path:
+    """Folder of the KiCad project that owns the board open in the editor.
+
+    Used to keep one chat history per project. Raises KiCadConnectionError if
+    KiCad is not reachable or the board has not been saved into a project yet.
+    """
+    kicad = open_client()
+    try:
+        raw = kicad.get_board().get_project().path
+    except KiCadConnectionError:
+        raise
+    except Exception as exc:
+        raise KiCadConnectionError(f"Cannot read the open board's project: {exc}") from exc
+    if not raw:
+        raise KiCadConnectionError("The open board is not saved in a project yet; save it in KiCad first.")
+    path = Path(raw).expanduser()
+    # The API may give the project folder or the .kicad_pro file; accept both.
+    folder = path if path.is_dir() else path.parent
+    if not folder.is_dir():
+        raise KiCadConnectionError(f"Project folder not found: {folder}")
+    return folder.resolve()
